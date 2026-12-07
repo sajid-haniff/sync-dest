@@ -1,0 +1,86 @@
+name: Synchronize
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == vars.SYNC_SOURCE_REPOSITORY && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: target
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run lint
+  synchronize:
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: downstream-sync
+    concurrency:
+      group: destination-develop-sync
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b
+        id: app
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: sync-destination
+      - name: Replicate validated SHA
+        env:
+          SOURCE_TOKEN: ${{ github.token }}
+          DEST_TOKEN: ${{ steps.app.outputs.token }}
+          TARGET: ${{ needs.validate.outputs.sha }}
+          ALLOW_BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap == true }}
+        run: |
+          export SOURCE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          export DESTINATION_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY_OWNER}/sync-destination.git"
+          git remote set-url origin "$SOURCE_URL"
+          git remote add destination "$DESTINATION_URL"
+          # Path-specific credential helper; no tokens in remote URLs or Git config.
+          helper=$(mktemp)
+          trap 'rm -f "$helper"' EXIT
+          cat > "$helper" <<'HELPER'
+          #!/usr/bin/env bash
+          [[ $1 == get ]] || exit 0
+          path= host= protocol=
+          while IFS='=' read -r key value && [[ -n $key ]]; do
+            case $key in path) path=$value;; host) host=$value;; protocol) protocol=$value;; esac
+          done
+          [[ $protocol == https && "https://$host" == "$GITHUB_SERVER_URL" ]] || exit 1
+          case "$path" in
+            "$GITHUB_REPOSITORY.git") token=$SOURCE_TOKEN;;
+            "$GITHUB_REPOSITORY_OWNER/sync-destination.git") token=$DEST_TOKEN;;
+            *) exit 1;;
+          esac
+          printf 'username=x-access-token\npassword=%s\n' "$token"
+          HELPER
+          chmod 700 "$helper"
+          export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1="$helper" GIT_CONFIG_KEY_2=credential.useHttpPath GIT_CONFIG_VALUE_2=true
+          export GIT_TERMINAL_PROMPT=0
+          bash scripts/sync.sh "$TARGET" | tee -a "$GITHUB_STEP_SUMMARY"

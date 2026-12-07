@@ -1,0 +1,4 @@
+# Correctness
+Git commits form a DAG. On the comparable sequence of validated authoritative states, replication is a max operation under ancestry. It is associative, commutative, idempotent and monotonic. Merge queue protects integration; Actions concurrency protects the downstream critical section. Neither substitutes for the other. A normal push rejects non-fast-forward updates; exclusive writer rules prevent competing updates or deletion. Successful processing of the newest validated state ensures convergence, but bounded queues, failures and missed events require reconciliation. Validation is on the snapshot, not every historical commit.
+
+Semantic conflict fixture: branch A changes calculate to accept an array and adapts existing tests; branch B adds a new module and test calling calculate with two arguments. Both branches pass separately; the combined state fails B's test. Ensure B does not modify the same lines as A.
