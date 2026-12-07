@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check destination SSH access
         shell: bash
         env:
@@ -37,6 +38,14 @@ jobs:
           destination=git@github.com:sajid-haniff/sync-dest.git
           echo 'Reading destination develop over SSH'
           git ls-remote --exit-code "$destination" refs/heads/develop
+          git fetch --no-tags "$destination" refs/heads/develop:refs/remotes/destination/develop
+          echo 'Shallow repository status and recent commit history'
+          git rev-parse --is-shallow-repository
+          git log --graph --oneline --all --decorate -n 15
+          if ! git merge-base --is-ancestor refs/remotes/destination/develop HEAD; then
+            echo '::error::Could not verify destination develop is an ancestor of HEAD'
+            exit 1
+          fi
           echo 'Testing a non-forced push to destination develop (dry run)'
           git push --dry-run --no-follow-tags "$destination" HEAD:refs/heads/develop
           echo 'Destination read and dry-run push succeeded'
