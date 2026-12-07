@@ -1,6 +1,6 @@
 # Git synchronization POC — local-tested draft
 
-Run `bash scripts/test-sync.sh` in Git Bash or Linux. Run `node --test` for the application. Before committing, run `npm install --package-lock-only --ignore-scripts`, commit the resulting lockfile, then `npm ci --ignore-scripts && npm test && npm run lint`. Registry DNS was unavailable in the authoring environment, so the lockfile and lint validation remain outstanding. Hosted workflows are drafts, not tested. Verify pinned action commits against upstream and organizational policy before deployment.
+Run `bash scripts/test-sync.sh` in Git Bash or Linux. To reproduce the application CI checks with Node.js 24, run `npm ci --ignore-scripts && npm test && npm run lint`.
 
 ## Manual replication check
 
