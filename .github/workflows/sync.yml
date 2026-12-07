@@ -1,0 +1,74 @@
+name: Synchronize
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: >-
+      github.repository == 'sajid-haniff/sync-source' &&
+      github.ref == 'refs/heads/develop' &&
+      (github.event_name != 'push' || !github.event.deleted)
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run lint
+      - name: Record validated event SHA
+        id: target
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+  synchronize:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Replicate validated SHA
+        shell: bash
+        env:
+          TARGET: ${{ needs.validate.outputs.sha }}
+          SOURCE_URL: https://github.com/sajid-haniff/sync-source.git
+          DESTINATION_URL: git@github.com:sajid-haniff/sync-dest.git
+          DESTINATION_SSH_KEY: ${{ secrets.DESTINATION_SSH_KEY }}
+          ALLOW_BOOTSTRAP: 'false'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          git remote set-url origin "$SOURCE_URL"
+          git remote add destination "$DESTINATION_URL"
+
+          : "${DESTINATION_SSH_KEY:?DESTINATION_SSH_KEY is missing}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          printf '%s\n' "$DESTINATION_SSH_KEY" > "$ssh_dir/deploy_key"
+          chmod 600 "$ssh_dir/deploy_key"
+          unset DESTINATION_SSH_KEY
+
+          # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+          cat > "$ssh_dir/known_hosts" <<'EOF'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          EOF
+
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$ssh_dir/deploy_key\" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"$ssh_dir/known_hosts\" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519"
+
+          bash scripts/sync.sh "$TARGET"
