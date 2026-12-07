@@ -1,0 +1,42 @@
+name: Test Destination Authentication
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  test-auth:
+    if: github.repository == 'sajid-haniff/sync-source' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check destination SSH access
+        shell: bash
+        env:
+          DESTINATION_SSH_KEY: ${{ secrets.DESTINATION_SSH_KEY }}
+        run: |
+          : "${DESTINATION_SSH_KEY:?DESTINATION_SSH_KEY is missing}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          printf '%s\n' "$DESTINATION_SSH_KEY" > "$ssh_dir/deploy_key"
+          chmod 600 "$ssh_dir/deploy_key"
+          unset DESTINATION_SSH_KEY
+
+          # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+          cat > "$ssh_dir/known_hosts" <<'EOF'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          EOF
+
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$ssh_dir/deploy_key\" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"$ssh_dir/known_hosts\" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519"
+          destination=git@github.com:sajid-haniff/sync-dest.git
+          echo 'Reading destination develop over SSH'
+          git ls-remote --exit-code "$destination" refs/heads/develop
+          echo 'Testing a non-forced push to destination develop (dry run)'
+          git push --dry-run --no-follow-tags "$destination" HEAD:refs/heads/develop
+          echo 'Destination read and dry-run push succeeded'
